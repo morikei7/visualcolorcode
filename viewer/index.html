@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>Visual Color Code — 制御構造カラービューアー</title>
+<style>
+  :root {
+    --bg: #fafaf8;
+    --panel: #ffffff;
+    --text: #2c2c2a;
+    --muted: #767470;
+    --border: #e2e0da;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", "Yu Gothic UI", sans-serif; font-size: 14px;
+    display: flex; flex-direction: column; height: 100vh;
+  }
+  header {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  header h1 { font-size: 15px; font-weight: 600; margin: 0 8px 0 0; }
+  header label { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  button, .filebtn {
+    font-size: 12px; padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px;
+    background: var(--panel); color: var(--text); cursor: pointer;
+  }
+  button:hover, .filebtn:hover { background: #f1efe8; }
+  #legend { display: flex; gap: 12px; font-size: 12px; color: var(--muted); margin-left: auto; }
+  #legend span i {
+    display: inline-block; width: 11px; height: 11px; border-radius: 3px;
+    vertical-align: -1px; margin-right: 4px; font-style: normal;
+  }
+  #stats { font-size: 12px; color: var(--muted); padding: 4px 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  main { flex: 1; display: flex; min-height: 0; }
+  #viewer {
+    flex: 1; overflow: auto; background: var(--panel);
+    font-family: Consolas, "Cascadia Code", monospace; line-height: 1.55;
+    padding: 8px 0;
+  }
+  #viewer .ln {
+    white-space: pre; padding: 0 12px 0 0; min-width: 100%; display: flex;
+  }
+  #viewer .seg { white-space: pre; }
+  #viewer .seg.fill { flex: 1 0 auto; }
+  #viewer .no {
+    flex: 0 0 52px; text-align: right; padding-right: 12px; color: #b8b6ae;
+    user-select: none; font-size: 0.85em; background: var(--panel);
+  }
+  #viewer .kw { font-weight: 600; }
+  #minimapWrap { flex: 0 0 110px; border-left: 1px solid var(--border); background: #f4f3ef; position: relative; }
+  #minimap { display: block; width: 100%; height: 100%; cursor: pointer; }
+  #drop {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(55,138,221,0.12); border: 3px dashed #378ADD; font-size: 20px; color: #185FA5;
+    pointer-events: none; z-index: 10;
+  }
+  input[type=range] { width: 110px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Visual Color Code</h1>
+  <label class="filebtn">ファイルを開く<input type="file" id="file" accept=".c,.h,.cc,.cpp,.cxx,.hpp,.hh,.cs,.txt" style="display:none"></label>
+  <button id="sampleCpp">C++ サンプル</button>
+  <button id="sampleCs">C# サンプル</button>
+  <label><input type="checkbox" id="colorize" checked> 色を塗る</label>
+  <label>文字サイズ <input type="range" id="zoom" min="2" max="16" value="13" step="1"> <span id="zoomVal">13px</span></label>
+  <label>配色 <select id="paletteSel">
+    <option value="signal" selected>注意度(緑=安全/暖色=注意)</option>
+    <option value="category">カテゴリ別(寒色系)</option>
+  </select></label>
+  <div id="legend">
+    <span><i id="lg-cond"></i>if / else</span>
+    <span><i id="lg-loop"></i>for / while</span>
+    <span><i id="lg-switch"></i>switch</span>
+    <span><i id="lg-except"></i>try / catch</span>
+    <span>深いほど濃色</span>
+  </div>
+</header>
+<div id="stats">ファイルをドラッグ&ドロップするか、サンプルを表示してください</div>
+<main>
+  <div id="viewer"></div>
+  <div id="minimapWrap"><canvas id="minimap"></canvas></div>
+</main>
+<div id="drop">ここにファイルをドロップ</div>
+
+<script src="parser.js"></script>
+<script>
+const PALETTES = {
+  signal: {
+    cond:   { rgb: '232,160,32',  dark: '#6B4A04' },
+    loop:   { rgb: '76,165,110',  dark: '#14532D' },
+    switch: { rgb: '236,126,16',  dark: '#7C2D12' },
+    except: { rgb: '214,62,80',   dark: '#7F1D1D' },
+  },
+  category: {
+    cond:   { rgb: '55,138,221',  dark: '#0C447C' },
+    loop:   { rgb: '29,158,117',  dark: '#085041' },
+    switch: { rgb: '127,119,221', dark: '#26215C' },
+    except: { rgb: '216,90,48',   dark: '#4A1B0C' },
+  },
+};
+let PALETTE = PALETTES.signal;
+const KW_RE = /\b(if|else|for|foreach|while|do|switch|case|default|break|continue|goto|try|catch|finally|throw|return)\b/g;
+
+const viewer = document.getElementById('viewer');
+const stats = document.getElementById('stats');
+const canvas = document.getElementById('minimap');
+const colorize = document.getElementById('colorize');
+const zoom = document.getElementById('zoom');
+
+let currentCode = '';
+let currentName = '';
+let lineInfo = [];
+
+function alphaFor(depth) {
+  return Math.min(0.10 + (depth - 1) * 0.115, 0.68);
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function indentOf(text) {
+  let c = 0;
+  while (c < text.length && (text[c] === ' ' || text[c] === '\t')) c++;
+  return c;
+}
+
+// 行を覆うブロック群を、それぞれの開始行インデント位置で区切ったセグメント列にする
+function segmentsFor(stack, cols, text) {
+  const segs = [];
+  let prev = 0;
+  for (let k = 0; k < stack.length; k++) {
+    const start = Math.max(cols[k], prev);
+    const end = k + 1 < stack.length ? Math.max(cols[k + 1], start) : -1;
+    segs.push({ start, end, r: stack[k] });
+    prev = start;
+  }
+  return segs;
+}
+
+function kwSpan(escaped, kwColor) {
+  return escaped.replace(KW_RE, `<span class="kw" style="color:${kwColor}">$1</span>`);
+}
+
+function render() {
+  if (!currentCode) return;
+  const t0 = performance.now();
+  const { lines, stacks, ranges, lineCount } = lineColors(currentCode);
+  lineInfo = lines;
+  const src = currentCode.split('\n');
+  for (const r of ranges) r._col = indentOf(src[r.startLine] || '');
+  const out = [];
+  for (let i = 0; i < src.length; i++) {
+    const text = src[i] || '';
+    const stack = colorize.checked ? stacks[i] : [];
+    let body;
+    if (!stack.length) {
+      body = `<span class="seg">${kwSpan(escapeHtml(text), '#5F5E5A') || ' '}</span>`;
+    } else {
+      const cols = stack.map(r => r._col);
+      const segs = segmentsFor(stack, cols, text);
+      const parts = [];
+      const first = text.slice(0, segs[0].start).padEnd(segs[0].start, ' ');
+      if (first) parts.push(`<span class="seg">${escapeHtml(first)}</span>`);
+      for (const s of segs) {
+        const bg = `background:rgba(${PALETTE[s.r.type].rgb},${alphaFor(s.r.depth)});`;
+        const dark = PALETTE[s.r.type].dark;
+        if (s.end === -1) {
+          const t = text.slice(s.start);
+          parts.push(`<span class="seg fill" style="${bg}">${kwSpan(escapeHtml(t), dark)}</span>`);
+        } else {
+          const t = text.slice(s.start, s.end).padEnd(s.end - s.start, ' ');
+          parts.push(`<span class="seg" style="${bg}">${kwSpan(escapeHtml(t), dark)}</span>`);
+        }
+      }
+      body = parts.join('');
+    }
+    out.push(`<div class="ln"><span class="no">${i + 1}</span>${body}</div>`);
+  }
+  viewer.innerHTML = out.join('');
+  const ms = (performance.now() - t0).toFixed(0);
+
+  const counts = { cond: 0, loop: 0, switch: 0, except: 0 };
+  let maxDepth = 0;
+  for (const r of ranges) { counts[r.type]++; if (r.depth > maxDepth) maxDepth = r.depth; }
+  stats.textContent =
+    `${currentName || '(無題)'} — ${lineCount} 行 / 最大ネスト ${maxDepth} / ` +
+    `条件 ${counts.cond} ・ ループ ${counts.loop} ・ switch ${counts.switch} ・ 例外 ${counts.except} (解析 ${ms}ms)`;
+
+  drawMinimap(src, stacks);
+}
+
+function drawMinimap(src, stacks) {
+  const wrap = canvas.parentElement;
+  const W = wrap.clientWidth, H = wrap.clientHeight;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, W, H);
+  const n = src.length;
+  const rowH = Math.max(H / n, 0.5);
+  const xOf = col => 4 + Math.min(col, 100) / 100 * (W - 14);
+  const barH = Math.max(rowH * 0.85, 0.5);
+  for (let i = 0; i < n; i++) {
+    const len = src[i].length;
+    const stack = colorize.checked ? (stacks[i] || []) : [];
+    if (!len && !stack.length) continue;
+    const y = i * rowH;
+    const endX = xOf(Math.max(len, stack.length ? stack[stack.length - 1]._col + 4 : 0));
+    if (!stack.length) {
+      ctx.fillStyle = 'rgba(120,118,112,0.30)';
+      ctx.fillRect(4, y, endX - 4 + 2, barH);
+      continue;
+    }
+    const x0 = xOf(stack[0]._col);
+    if (x0 > 4 && len) {
+      ctx.fillStyle = 'rgba(120,118,112,0.30)';
+      ctx.fillRect(4, y, x0 - 4, barH);
+    }
+    for (let k = 0; k < stack.length; k++) {
+      const r = stack[k];
+      const sx = xOf(r._col);
+      const ex = k + 1 < stack.length ? Math.max(xOf(stack[k + 1]._col), sx) : Math.max(endX, sx + 2);
+      ctx.fillStyle = `rgba(${PALETTE[r.type].rgb},${Math.min(alphaFor(r.depth) + 0.25, 0.95)})`;
+      ctx.fillRect(sx, y, ex - sx, barH);
+    }
+  }
+  drawViewport();
+}
+
+function drawViewport() {
+  const wrap = canvas.parentElement;
+  let vp = document.getElementById('vp');
+  if (!vp) {
+    vp = document.createElement('div');
+    vp.id = 'vp';
+    vp.style.cssText = 'position:absolute;left:0;right:0;background:rgba(0,0,0,0.08);border:1px solid rgba(0,0,0,0.18);pointer-events:none;';
+    wrap.appendChild(vp);
+  }
+  const total = viewer.scrollHeight;
+  if (total <= 0) return;
+  const H = wrap.clientHeight;
+  vp.style.top = (viewer.scrollTop / total * H) + 'px';
+  vp.style.height = Math.max(viewer.clientHeight / total * H, 8) + 'px';
+}
+
+function scrollFromMinimap(e) {
+  const rect = canvas.getBoundingClientRect();
+  const ratio = (e.clientY - rect.top) / rect.height;
+  viewer.scrollTop = ratio * viewer.scrollHeight - viewer.clientHeight / 2;
+}
+
+canvas.addEventListener('mousedown', e => {
+  scrollFromMinimap(e);
+  const move = ev => scrollFromMinimap(ev);
+  const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
+  window.addEventListener('mousemove', move);
+  window.addEventListener('mouseup', up);
+});
+viewer.addEventListener('scroll', drawViewport);
+window.addEventListener('resize', () => render());
+
+function loadText(text, name) {
+  currentCode = text.replace(/\r\n/g, '\n');
+  currentName = name;
+  render();
+}
+
+document.getElementById('file').addEventListener('change', e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  f.text().then(t => loadText(t, f.name));
+});
+
+const drop = document.getElementById('drop');
+window.addEventListener('dragover', e => { e.preventDefault(); drop.style.display = 'flex'; });
+window.addEventListener('dragleave', e => { if (!e.relatedTarget) drop.style.display = 'none'; });
+window.addEventListener('drop', e => {
+  e.preventDefault();
+  drop.style.display = 'none';
+  const f = e.dataTransfer.files[0];
+  if (f) f.text().then(t => loadText(t, f.name));
+});
+
+colorize.addEventListener('change', render);
+
+const paletteSel = document.getElementById('paletteSel');
+function applyPalette() {
+  PALETTE = PALETTES[paletteSel.value];
+  for (const type of ['cond', 'loop', 'switch', 'except']) {
+    document.getElementById('lg-' + type).style.background = `rgba(${PALETTE[type].rgb},.5)`;
+  }
+  render();
+}
+paletteSel.addEventListener('change', applyPalette);
+applyPalette();
+zoom.addEventListener('input', () => {
+  viewer.style.fontSize = zoom.value + 'px';
+  document.getElementById('zoomVal').textContent = zoom.value + 'px';
+  drawViewport();
+});
+
+const SAMPLE_CPP = [
+'#include <vector>',
+'#include <string>',
+'',
+'// 在庫データの検証と集計を行うサンプル',
+'int validateInventory(std::vector<Item>& items, Report& report) {',
+'    int errors = 0;',
+'    for (auto& item : items) {',
+'        if (item.quantity < 0) {',
+'            errors++;',
+'            continue;',
+'        }',
+'        switch (item.category) {',
+'            case Category::Food:',
+'                if (item.expiry < today()) {',
+'                    for (auto& lot : item.lots) {',
+'                        if (lot.expired()) {',
+'                            report.addExpired(lot);',
+'                        }',
+'                    }',
+'                }',
+'                break;',
+'            case Category::Tool:',
+'                report.tools++;',
+'                break;',
+'            default:',
+'                report.others++;',
+'        }',
+'    }',
+'    return errors;',
+'}',
+'',
+'void syncWithServer(Connection& conn, Queue& queue) {',
+'    int retries = 0;',
+'    while (!queue.empty()) {',
+'        Message msg = queue.front();',
+'        try {',
+'            conn.send(msg);',
+'            queue.pop();',
+'            retries = 0;',
+'        } catch (const NetworkError& e) {',
+'            retries++;',
+'            if (retries > 3) {',
+'                log("giving up: " + msg.id);',
+'                queue.pop();',
+'            } else {',
+'                sleep(retries * 100);',
+'            }',
+'        }',
+'    }',
+'}',
+'',
+'double computeScore(const Matrix& m) {',
+'    double total = 0;',
+'    for (int i = 0; i < m.rows; i++) {',
+'        for (int j = 0; j < m.cols; j++) {',
+'            if (m(i, j) > 0) {',
+'                while (total < LIMIT) {',
+'                    if (converged(total)) {',
+'                        break;',
+'                    }',
+'                    total += m(i, j) * weight(i, j);',
+'                }',
+'            }',
+'        }',
+'    }',
+'    return total;',
+'}',
+].join('\n');
+
+const SAMPLE_CS = [
+'using System;',
+'using System.Collections.Generic;',
+'',
+'public class OrderProcessor',
+'{',
+'    public void ProcessOrders(List<Order> orders)',
+'    {',
+'        foreach (var order in orders)',
+'        {',
+'            if (order.IsValid)',
+'            {',
+'                switch (order.Type)',
+'                {',
+'                    case OrderType.Express:',
+'                        ShipNow(order);',
+'                        break;',
+'                    case OrderType.Bulk:',
+'                        foreach (var item in order.Items)',
+'                        {',
+'                            if (item.InStock)',
+'                            {',
+'                                Reserve(item);',
+'                            }',
+'                        }',
+'                        break;',
+'                    default:',
+'                        Queue(order);',
+'                        break;',
+'                }',
+'            }',
+'            else',
+'            {',
+'                try',
+'                {',
+'                    Retry(order);',
+'                }',
+'                catch (TimeoutException ex)',
+'                {',
+'                    if (order.Priority > 5)',
+'                    {',
+'                        Escalate(order, ex);',
+'                    }',
+'                }',
+'                finally',
+'                {',
+'                    Log(order);',
+'                }',
+'            }',
+'        }',
+'    }',
+'',
+'    private int CountPending(IEnumerable<Order> orders)',
+'    {',
+'        int count = 0;',
+'        foreach (var o in orders)',
+'            if (o.Status == Status.Pending)',
+'                count++;',
+'        return count;',
+'    }',
+'}',
+].join('\n');
+
+document.getElementById('sampleCpp').addEventListener('click', () => loadText(SAMPLE_CPP, 'sample.cpp'));
+document.getElementById('sampleCs').addEventListener('click', () => loadText(SAMPLE_CS, 'sample.cs'));
+
+loadText(SAMPLE_CPP, 'sample.cpp');
+</script>
+</body>
+</html>

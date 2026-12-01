@@ -1,0 +1,34 @@
+{
+  "name": "visual-color-code",
+  "displayName": "Visual Color Code",
+  "description": "C/C++/C# の制御構造を背景色で可視化。ネストが深いほど濃く、ループ=緑・分岐=暖色・例外=赤。",
+  "version": "0.1.0",
+  "publisher": "morikei7",
+  "author": "morikei7",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/morikei7/visualcolorcode.git"
+  },
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "activationEvents": [
+    "onLanguage:c",
+    "onLanguage:cpp",
+    "onLanguage:csharp"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "visualColorCode.toggle",
+        "title": "Visual Color Code: 色分けの切り替え"
+      }
+    ]
+  }
+}
